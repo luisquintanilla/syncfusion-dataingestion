@@ -3,12 +3,22 @@
 #:project ../src/Syncfusion.Extensions.DataIngestion.Pdf
 #:package Microsoft.Extensions.DataIngestion@10.1.1-preview.1.25612.2
 #:package Syncfusion.Pdf.NET@32.1.19
+#:package Microsoft.Extensions.AI.OpenAI@10.0.1-preview.1.25571.5
+#:package Microsoft.SemanticKernel.Connectors.SqliteVec@1.68.0-preview
+#:package Microsoft.Extensions.Logging.Console@10.0.0
+#:package Microsoft.ML.Tokenizers.Data.Cl100kBase@2.0.0
 
-// File-based C# program demonstrating Syncfusion PDF ingestion with Microsoft.Extensions.DataIngestion
+// File-based C# program demonstrating full E2E Syncfusion PDF ingestion with embeddings and vector store
 
+using System.ClientModel;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DataIngestion;
+using Microsoft.Extensions.DataIngestion.Chunkers;
+using Microsoft.Extensions.Logging;
+using Microsoft.ML.Tokenizers;
+using Microsoft.SemanticKernel.Connectors.SqliteVec;
+using OpenAI;
 using Syncfusion.Extensions.DataIngestion.Pdf.Readers;
-using Syncfusion.Extensions.DataIngestion.Pdf.Chunkers;
 using Syncfusion.Extensions.DataIngestion.Pdf.Options;
 
 // Check if a PDF file path was provided
@@ -27,71 +37,139 @@ if (!File.Exists(pdfPath))
     return 1;
 }
 
+// Get GitHub token for authentication
+string? githubToken = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
+if (string.IsNullOrEmpty(githubToken))
+{
+    Console.Error.WriteLine("Error: GITHUB_TOKEN environment variable not set.");
+    Console.WriteLine("Please set it with: export GITHUB_TOKEN=your_token_here");
+    return 1;
+}
+
 Console.WriteLine($"Processing PDF: {pdfPath}");
 Console.WriteLine(new string('=', 60));
 
 try
 {
+    // Configure logging
+    using ILoggerFactory loggerFactory = LoggerFactory.Create(builder => 
+        builder.AddSimpleConsole().SetMinimumLevel(LogLevel.Information));
+
+    // Configure OpenAI client for GitHub Models
+    OpenAIClient openAIClient = new(
+        new ApiKeyCredential(githubToken),
+        new OpenAIClientOptions { Endpoint = new Uri("https://models.github.ai/inference") });
+
+    // Configure chat client for enrichment
+    IChatClient chatClient = openAIClient.GetChatClient("gpt-4o").AsIChatClient();
+
+    // Configure embedding generator
+    IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator = 
+        openAIClient.GetEmbeddingClient("text-embedding-3-small").AsIEmbeddingGenerator();
+
     // Create the PDF reader with layout-based text extraction
-    var options = new PdfIngestionOptions
+    var pdfOptions = new PdfIngestionOptions
     {
         UseLayoutExtraction = true
     };
-    var reader = new PdfIngestionDocumentReader(options);
+    IngestionDocumentReader reader = new PdfIngestionDocumentReader(pdfOptions);
 
-    // Read the PDF document
-    using var fileStream = File.OpenRead(pdfPath);
-    var document = await reader.ReadAsync(fileStream, Path.GetFileName(pdfPath), "application/pdf");
+    // Configure semantic chunker with tokenizer
+    IngestionChunkerOptions chunkerOptions = new(TiktokenTokenizer.CreateForModel("gpt-4"))
+    {
+        MaxTokensPerChunk = 2000,
+        OverlapTokens = 100
+    };
+    IngestionChunker<string> chunker = new SemanticSimilarityChunker(embeddingGenerator, chunkerOptions);
 
-    Console.WriteLine($"Document: {document.Identifier}");
-    Console.WriteLine($"Sections: {document.Sections.Count}");
+    // Configure enrichers
+    EnricherOptions enricherOptions = new(chatClient)
+    {
+        LoggerFactory = loggerFactory
+    };
+    IngestionChunkProcessor<string> summaryEnricher = new SummaryEnricher(enricherOptions);
+
+    // Configure SQLite Vector Store
+    using SqliteVectorStore vectorStore = new(
+        "Data Source=vectors.db;Pooling=false",
+        new() { EmbeddingGenerator = embeddingGenerator });
+
+    // Create vector store writer (text-embedding-3-small uses 1536 dimensions)
+    using VectorStoreWriter<string> writer = new(
+        vectorStore, 
+        dimensionCount: 1536, 
+        new VectorStoreWriterOptions { CollectionName = "pdf_data" });
+
+    // Compose the full ingestion pipeline
+    using IngestionPipeline<string> pipeline = new(
+        reader, 
+        chunker, 
+        writer, 
+        loggerFactory: loggerFactory)
+    {
+        ChunkProcessors = { summaryEnricher }
+    };
+
+    Console.WriteLine("Starting ingestion pipeline...");
     Console.WriteLine();
 
-    // Create the page-based chunker
-    var chunker = new PdfPageChunker();
-
-    // Process the document into chunks
-    var chunks = new List<IngestionChunk<string>>();
-    await foreach (var chunk in chunker.ProcessAsync(document))
+    // Process the PDF file
+    var fileInfo = new FileInfo(pdfPath);
+    await foreach (var result in pipeline.ProcessAsync(new[] { fileInfo }))
     {
-        chunks.Add(chunk);
+        Console.WriteLine($"✓ Completed processing '{result.DocumentId}'. Succeeded: {result.Succeeded}");
     }
 
-    Console.WriteLine($"Generated {chunks.Count} chunks (one per page)");
     Console.WriteLine();
-
-    // Display the first 3 chunks as examples
-    int displayCount = Math.Min(3, chunks.Count);
-    for (int i = 0; i < displayCount; i++)
-    {
-        var chunk = chunks[i];
-        Console.WriteLine($"--- Chunk {i + 1} ---");
-        
-        // Get page number from the document section
-        if (document.Sections.Count > i)
-        {
-            var section = document.Sections[i];
-            if (section.PageNumber.HasValue)
-            {
-                Console.WriteLine($"Page: {section.PageNumber}");
-            }
-        }
-        
-        // Display first 200 characters of content
-        string preview = chunk.Content.Length > 200 
-            ? chunk.Content.Substring(0, 200) + "..." 
-            : chunk.Content;
-        Console.WriteLine($"Content: {preview}");
-        Console.WriteLine();
-    }
-
-    if (chunks.Count > displayCount)
-    {
-        Console.WriteLine($"... and {chunks.Count - displayCount} more chunks");
-    }
-
     Console.WriteLine(new string('=', 60));
-    Console.WriteLine("✓ PDF processing completed successfully!");
+    Console.WriteLine("✓ Pipeline completed! Data ingested into vector store.");
+    Console.WriteLine(new string('=', 60));
+    Console.WriteLine();
+
+    // Interactive search loop (only if ingestion succeeded)
+    try
+    {
+        var collection = writer.VectorStoreCollection;
+        Console.WriteLine("You can now search the ingested PDF content.");
+        Console.WriteLine();
+
+    while (true)
+    {
+        Console.Write("Enter your question (or 'exit' to quit): ");
+        string? searchValue = Console.ReadLine();
+        
+        if (string.IsNullOrEmpty(searchValue) || searchValue.Equals("exit", StringComparison.OrdinalIgnoreCase))
+        {
+            break;
+        }
+
+        Console.WriteLine("Searching...\n");
+        
+        int resultCount = 0;
+        await foreach (var result in collection.SearchAsync(searchValue, top: 3))
+        {
+            resultCount++;
+            Console.WriteLine($"Result {resultCount}:");
+            Console.WriteLine($"  Score: {result.Score:F4}");
+            
+            string content = result.Record["content"]?.ToString() ?? "";
+            string preview = content.Length > 300 ? content.Substring(0, 300) + "..." : content;
+            Console.WriteLine($"  Content: {preview}");
+            Console.WriteLine();
+        }
+
+        if (resultCount == 0)
+        {
+            Console.WriteLine("No results found.\n");
+        }
+    }
+
+    Console.WriteLine("\nThank you for using the PDF ingestion demo!");
+    }
+    catch (InvalidOperationException)
+    {
+        Console.WriteLine("Note: No data was successfully ingested, so search is not available.");
+    }
     
     return 0;
 }

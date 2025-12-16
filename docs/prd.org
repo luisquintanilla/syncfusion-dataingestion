@@ -1,0 +1,247 @@
+#+TITLE: Syncfusion.Pdf Integration for Microsoft.Extensions.DataIngestion (MVP)
+#+DATE: 2025-12-16
+#+OPTIONS: toc:3 num:t
+
+* Product Requirements Document (PRD)
+
+** Overview
+This document describes an *MVP* implementation that integrates the
+~Syncfusion.Pdf~ library as a concrete document reader and chunking
+provider for ~Microsoft.Extensions.DataIngestion~.
+
+The intent is to allow PDF documents to participate natively in
+Microsoft’s data ingestion pipeline for AI scenarios (RAG, embeddings,
+indexing) with minimal ceremony.
+
+Primary references:
+- [[https://learn.microsoft.com/en-us/dotnet/ai/conceptual/data-ingestion][Microsoft Data Ingestion – Conceptual Overview]]
+- [[https://help.syncfusion.com/cr/document-processing/Syncfusion.Pdf.html][Syncfusion.Pdf API Reference]]
+
+** Problem Statement
+~Microsoft.Extensions.DataIngestion~ defines powerful abstractions but
+does not ship with a production-quality PDF reader.
+
+Developers must either:
+- Convert PDFs to plain text externally, or
+- Write one-off ingestion logic that bypasses the ingestion pipeline.
+
+This MVP fills that gap by adapting Syncfusion’s PDF extraction
+capabilities to the ingestion abstractions.
+
+** Goals (MVP Scope)
+
+- Provide a working ~IngestionDocumentReader~ for PDFs
+- Preserve page-level structure
+- Provide at least one chunking strategy
+- Integrate cleanly with ~IngestionPipeline<T>~
+- Keep the surface area small and understandable
+
+** Non-Goals (MVP)
+
+- Building a new PDF parsing engine (Syncfusion handles this)
+- Full layout reconstruction
+- Table/image semantic extraction
+- Extensive performance tuning
+- Comprehensive automated testing
+- Vector store or embedding integration
+
+** Target Users
+- .NET developers experimenting with RAG
+- Adopters of ~Microsoft.Extensions.DataIngestion~
+- Teams already using Syncfusion.Pdf
+
+** Success Criteria
+- A PDF can be ingested via ~IngestionPipeline<T>~
+- Pages are extracted deterministically
+- Chunks are produced and usable for embeddings or indexing
+- Minimal configuration required
+
+* Architecture Overview
+
+** Conceptual Flow
+#+begin_src
+PDF File / Stream
+   ↓
+PdfIngestionDocumentReader (Syncfusion)
+   ↓
+IngestionDocument (pages as sections)
+   ↓
+(Optional processors)
+   ↓
+PdfPageChunker
+   ↓
+IngestionChunk<T>
+#+end_src
+
+** Key References
+- [[https://learn.microsoft.com/en-us/dotnet/api/microsoft.extensions.dataingestion.ingestionpipeline-1][IngestionPipeline<T>]]
+- [[https://learn.microsoft.com/en-us/dotnet/api/microsoft.extensions.dataingestion.ingestiondocument][IngestionDocument]]
+- [[https://learn.microsoft.com/en-us/dotnet/api/microsoft.extensions.dataingestion.ingestiondocumentreader][IngestionDocumentReader]]
+- [[https://learn.microsoft.com/en-us/dotnet/api/microsoft.extensions.dataingestion.ingestionchunker-1][IngestionChunker<T>]]
+
+* Technical Specification
+
+** Package Structure
+#+begin_src
+src/
+ └─ Syncfusion.Extensions.DataIngestion.Pdf/
+    ├─ Readers/
+    │   └─ PdfIngestionDocumentReader.cs
+    ├─ Chunkers/
+    │   └─ PdfPageChunker.cs
+    ├─ Options/
+    │   └─ PdfIngestionOptions.cs
+    └─ ServiceCollectionExtensions.cs
+#+end_src
+
+** Dependency Overview
+
+| Dependency | Purpose | Reference |
+|------------+---------+-----------|
+| Syncfusion.Pdf | PDF loading & text extraction | [[https://help.syncfusion.com/cr/document-processing/Syncfusion.Pdf.html][API Docs]] |
+| Microsoft.Extensions.DataIngestion | Ingestion abstractions | [[https://learn.microsoft.com/en-us/dotnet/api/microsoft.extensions.dataingestion][API Docs]] |
+
+** Core Abstraction Mapping
+
+| Ingestion Abstraction | MVP Implementation |
+|----------------------+--------------------|
+| IngestionDocumentReader | PdfIngestionDocumentReader |
+| IngestionDocument | Page-based sections |
+| IngestionChunker<T> | PdfPageChunker |
+| IngestionChunk<T> | Page text + metadata |
+
+* PdfIngestionDocumentReader
+
+** Responsibilities
+- Accept FileInfo or Stream
+- Load PDF using Syncfusion
+- Extract text page-by-page
+- Populate an ~IngestionDocument~
+
+** Syncfusion APIs Used
+- ~PdfLoadedDocument~
+- ~PdfLoadedPage~
+- ~ExtractText(true)~ (layout-based extraction)
+
+References:
+- [[https://support.syncfusion.com/kb/article/8063/how-to-extract-the-text-from-winforms-pdf-file-in-c-vbnet][How to extract text from PDF using Syncfusion]]
+- [[https://help.syncfusion.com/document-processing/pdf/pdf-library/net/working-with-text-extraction][Syncfusion Text Extraction Documentation]]
+
+** Reader Skeleton
+#+begin_src csharp
+public sealed class PdfIngestionDocumentReader : IngestionDocumentReader
+{
+    public override Task<IngestionDocument> ReadAsync(
+        Stream stream,
+        string name,
+        string? mediaType,
+        CancellationToken cancellationToken);
+}
+#+end_src
+
+** Section Strategy
+- One section per page
+- Section.Id: ~page-{n}~
+- Section.Content: extracted page text
+- Section.Metadata:
+  - PageNumber
+
+* IngestionDocument Metadata (MVP)
+
+Stored in ~IngestionDocument.Metadata~:
+- SourceName
+- PageCount
+- Title (if available)
+- Author (if available)
+
+Reference:
+- [[https://help.syncfusion.com/document-processing/pdf/pdf-library/net/working-with-document-information][Syncfusion PDF Document Information]]
+
+* Chunking
+
+** PdfPageChunker (MVP Chunker)
+
+** Responsibilities
+- Produce one chunk per page section
+- Preserve page metadata
+- Keep behavior simple and predictable
+
+** API Reference
+- [[https://learn.microsoft.com/en-us/dotnet/api/microsoft.extensions.dataingestion.ingestionchunker-1][IngestionChunker<T>]]
+
+#+begin_src csharp
+public sealed class PdfPageChunker : IngestionChunker<string>
+{
+    public override Task<IEnumerable<IngestionChunk<string>>> ProcessAsync(
+        IngestionDocument document,
+        CancellationToken cancellationToken);
+}
+#+end_src
+
+** Why Page-Based Chunking for MVP
+- Aligns with PDF’s native structure
+- Easy to reason about
+- Good enough for many RAG scenarios
+- Avoids premature tokenization complexity
+
+* Configuration & DI
+
+** Options (Minimal)
+#+begin_src csharp
+public sealed class PdfIngestionOptions
+{
+    public bool UseLayoutExtraction { get; set; } = true;
+}
+#+end_src
+
+** DI Registration
+#+begin_src csharp
+services.AddDataIngestion()
+        .AddSyncfusionPdf();
+#+end_src
+
+* Implementation Plan (MVP)
+
+** Phase 1: Core Reader (Week 1)
+- Create project and package
+- Implement ~PdfIngestionDocumentReader~
+- Page-by-page text extraction
+- Populate ~IngestionDocument~
+
+** Phase 2: Chunking (Week 2)
+- Implement ~PdfPageChunker~
+- Integrate with ~IngestionPipeline<T>~
+- Manual testing with sample PDFs
+
+** Phase 3: Polish & Docs (Week 3)
+- Add minimal options
+- Add XML docs
+- Provide usage samples
+- Document Syncfusion licensing requirement
+
+* Risks & Constraints
+
+| Risk | Notes |
+|------+-------|
+| PDF layout variability | Mitigated by layout-based extraction |
+| Large PDFs | Acceptable for MVP |
+| Syncfusion licensing | Must be documented clearly |
+| API churn (preview) | Microsoft APIs are pre-release |
+
+* Future Enhancements (Post-MVP)
+
+- Paragraph or token-based chunkers
+- OCR fallback for scanned PDFs
+  - [[https://help.syncfusion.com/document-processing/pdf/pdf-library/net/working-with-ocr][Syncfusion OCR Documentation]]
+- Table and image extraction
+- Semantic chunking
+
+* Summary
+
+This MVP delivers a clean, minimal bridge between:
+- ~Syncfusion.Pdf~ ([[https://help.syncfusion.com/cr/document-processing/Syncfusion.Pdf.html][API Reference]])
+- ~Microsoft.Extensions.DataIngestion~
+  ([[https://learn.microsoft.com/en-us/dotnet/api/microsoft.extensions.dataingestion][API Reference]])
+
+It enables PDF ingestion with minimal friction while preserving a clear
+path toward more advanced document understanding in future iterations.

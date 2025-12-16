@@ -1,6 +1,10 @@
 # Syncfusion.Pdf Integration for Microsoft.Extensions.DataIngestion
 
-This project provides an MVP implementation that integrates the Syncfusion.Pdf library as a concrete document reader and chunking provider for Microsoft.Extensions.DataIngestion.
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/luisquintanilla/syncfusion-datagingestion)
+
+[![Open in Dev Containers](https://img.shields.io/static/v1?style=for-the-badge&label=Dev%20Containers&message=Open&color=blue&logo=visualstudiocode)](https://vscode.dev/redirect?url=vscode://ms-vscode-remote.remote-containers/cloneInVolume?url=https://github.com/luisquintanilla/syncfusion-datagingestion)
+
+A .NET 10 [file-based program](https://learn.microsoft.com/en-us/dotnet/csharp/fundamentals/tutorials/file-based-programs) demonstrating an end-to-end Retrieval-Augmented Generation (RAG) pipeline that integrates Syncfusion.Pdf with Microsoft.Extensions.DataIngestion.
 
 ## Project Structure
 
@@ -22,9 +26,11 @@ This project provides an MVP implementation that integrates the Syncfusion.Pdf l
 
 ## Features
 
-- **Page-by-page text extraction** from PDF documents using Syncfusion.Pdf
-- **Layout-based extraction** to preserve spatial text layout
-- **Page-based chunking** - one chunk per PDF page
+- **Document Reading**: PDF text extraction using Syncfusion.Pdf with layout-based extraction
+- **Semantic Chunking**: Intelligently splits documents using embedding-based semantic similarity
+- **AI-Powered Enrichment**: Generates AI summaries for each chunk using GPT-4o
+- **Vector Storage**: SQLite-based vector database for efficient similarity search
+- **Interactive Q&A**: Query the ingested PDF documents using natural language
 - **Clean integration** with Microsoft.Extensions.DataIngestion pipeline
 
 ## Building the Class Library
@@ -34,57 +40,88 @@ cd src/Syncfusion.Extensions.DataIngestion.Pdf
 dotnet build
 ```
 
-## Running the File-Based Demo
+## Setup
 
-The `samples/PdfIngestionDemo.cs` is a file-based C# program that demonstrates PDF ingestion. It uses top-level statements and can be run directly without a project file.
+### Option 1: GitHub Codespaces (Recommended)
 
-### Prerequisites
+Click the "Open in GitHub Codespaces" badge above to open this project in a pre-configured development environment with all dependencies installed.
 
-- .NET 10 SDK
-- A PDF file to test with
+### Option 2: Local Setup
 
-### Running the Demo
+1. **Prerequisites**:
+   - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+   - GitHub Personal Access Token (for accessing GitHub Models)
+   - Valid Syncfusion license (see [Syncfusion Licensing](https://help.syncfusion.com/common/essential-studio/licensing/overview))
+
+2. **Set the GitHub Token Environment Variable**:
+   ```bash
+   export GITHUB_TOKEN="your_github_token_here"
+   ```
+
+3. **Add Your PDF Documents**:
+   Place PDF files in the `samples/` directory or specify a path when running the demo.
+
+## Running the Application
 
 ```bash
-# Navigate to the samples directory
 cd samples
-
-# Run the demo with a PDF file
-dotnet run PdfIngestionDemo.cs -- /path/to/your/document.pdf
+dotnet run PdfIngestionDemo.cs -- Example_Emergency_Survival_Kit.pdf
 ```
+
+> **Note**: As a [file-based program](https://learn.microsoft.com/en-us/dotnet/csharp/fundamentals/tutorials/file-based-programs), this application doesn't require a project file. Dependencies are specified directly in the source file using `#:package` directives and are automatically resolved at runtime.
+
+The application will:
+1. Extract text from the PDF using Syncfusion.Pdf
+2. Chunk content using semantic similarity
+3. Generate AI summaries for each chunk
+4. Store embeddings in SQLite vector database
+5. Enter interactive mode for querying
 
 ### Example Output
 
 ```
-Processing PDF: sample.pdf
+Processing PDF: Example_Emergency_Survival_Kit.pdf
 ============================================================
-Document: sample.pdf
-Sections: 5
+Starting ingestion pipeline...
 
-Generated 5 chunks (one per page)
+✓ Completed processing 'Example_Emergency_Survival_Kit.pdf'. Succeeded: True
 
---- Chunk 1 ---
-Page: 1
-Content: Introduction
-
-This document demonstrates PDF text extraction...
-
---- Chunk 2 ---
-Page: 2
-Content: Chapter 1
-
-The following sections describe...
-
---- Chunk 3 ---
-Page: 3
-Content: Chapter 2
-
-Additional content continues here...
-
-... and 2 more chunks
 ============================================================
-✓ PDF processing completed successfully!
+✓ Pipeline completed! Data ingested into vector store.
+============================================================
+
+You can now search the ingested PDF content.
+
+Enter your question (or 'exit' to quit): What should I include in an emergency kit?
+Searching...
+
+Result 1:
+  Score: 0.8542
+  Content: Essential items for an emergency survival kit include...
+
+Result 2:
+  Score: 0.7891
+  Content: Additional supplies recommended for preparedness...
 ```
+
+## Architecture
+
+### Pipeline Components
+
+```
+PDF Files → PDF Reader → Semantic Chunker → Summary Enricher → Vector Store
+```
+
+1. **PdfIngestionDocumentReader**: Extracts text from PDFs using Syncfusion.Pdf with layout preservation
+2. **SemanticSimilarityChunker**: Splits text into token chunks using embedding-based semantic boundaries
+3. **SummaryEnricher**: Generates AI-powered summaries for each chunk
+4. **VectorStoreWriter**: Stores chunks with embeddings in SQLite
+
+### AI Models Used
+
+- **Chat Model**: `gpt-4o` (via GitHub Models)
+- **Embedding Model**: `text-embedding-3-small` (1536 dimensions)
+- **Tokenizer**: Tiktoken (GPT-4 encoding)
 
 ## Using in Your Own Projects
 
@@ -96,55 +133,51 @@ Additional content continues here...
 </ItemGroup>
 ```
 
-### 2. Basic Usage
+### 2. Basic Usage with Full Pipeline
 
 ```csharp
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DataIngestion;
+using Microsoft.Extensions.DataIngestion.Chunkers;
+using Microsoft.ML.Tokenizers;
+using Microsoft.SemanticKernel.Connectors.SqliteVec;
 using Syncfusion.Extensions.DataIngestion.Pdf.Readers;
-using Syncfusion.Extensions.DataIngestion.Pdf.Chunkers;
 using Syncfusion.Extensions.DataIngestion.Pdf.Options;
 
-// Create reader with options
-var options = new PdfIngestionOptions
+// Configure PDF reader
+var pdfOptions = new PdfIngestionOptions { UseLayoutExtraction = true };
+var reader = new PdfIngestionDocumentReader(pdfOptions);
+
+// Configure semantic chunker
+var chunkerOptions = new IngestionChunkerOptions(TiktokenTokenizer.CreateForModel("gpt-4"))
 {
-    UseLayoutExtraction = true
+    MaxTokensPerChunk = 2000,
+    OverlapTokens = 100
 };
-var reader = new PdfIngestionDocumentReader(options);
+var chunker = new SemanticSimilarityChunker(embeddingGenerator, chunkerOptions);
 
-// Read PDF
-using var stream = File.OpenRead("document.pdf");
-var document = await reader.ReadAsync(stream, "document.pdf", "application/pdf");
+// Configure enrichers
+var summaryEnricher = new SummaryEnricher(new EnricherOptions(chatClient));
 
-// Create chunker
-var chunker = new PdfPageChunker();
+// Configure vector store
+using var vectorStore = new SqliteVectorStore("Data Source=vectors.db;Pooling=false",
+    new() { EmbeddingGenerator = embeddingGenerator });
+using var writer = new VectorStoreWriter<string>(vectorStore, 1536, 
+    new VectorStoreWriterOptions { CollectionName = "pdf_data" });
 
-// Process into chunks
-await foreach (var chunk in chunker.ProcessAsync(document))
+// Create and run pipeline
+using var pipeline = new IngestionPipeline<string>(reader, chunker, writer)
 {
-    Console.WriteLine($"Page content: {chunk.Content}");
-}
-```
+    ChunkProcessors = { summaryEnricher }
+};
 
-### 3. Using with IngestionPipeline
-
-```csharp
-using Microsoft.Extensions.DataIngestion;
-using Syncfusion.Extensions.DataIngestion.Pdf.Readers;
-using Syncfusion.Extensions.DataIngestion.Pdf.Chunkers;
-
-var reader = new PdfIngestionDocumentReader();
-var chunker = new PdfPageChunker();
-var writer = /* your chunk writer */;
-
-using var pipeline = new IngestionPipeline<string>(reader, chunker, writer);
-
-await foreach (var result in pipeline.ProcessAsync(new DirectoryInfo("./pdfs"), "*.pdf"))
+await foreach (var result in pipeline.ProcessAsync(new[] { new FileInfo("document.pdf") }))
 {
     Console.WriteLine($"Processed: {result.DocumentId}, Success: {result.Succeeded}");
 }
 ```
 
-### 4. Dependency Injection Setup
+### 3. Dependency Injection Setup
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
@@ -160,7 +193,7 @@ services.AddSyncfusionPdf(options =>
 var serviceProvider = services.BuildServiceProvider();
 ```
 
-## Configuration Options
+## Configuration
 
 ### PdfIngestionOptions
 
@@ -168,22 +201,102 @@ var serviceProvider = services.BuildServiceProvider();
 |----------|------|---------|-------------|
 | `UseLayoutExtraction` | `bool` | `true` | When true, preserves the spatial layout of text during extraction |
 
+### Chunking Options
+- **MaxTokensPerChunk**: 2000 tokens
+- **OverlapTokens**: 100 (overlap between chunks for better context)
+
+### Search Results
+- **Top K**: 3 (returns top 3 most relevant chunks)
+
+### Vector Store
+- **Database**: `vectors.db` (SQLite)
+- **Collection**: `pdf_data`
+- **Embedding Dimensions**: 1536
+
+## Customization
+
+### Adjust Chunk Size
+```csharp
+IngestionChunkerOptions chunkerOptions = new(TiktokenTokenizer.CreateForModel("gpt-4"))
+{
+    MaxTokensPerChunk = 1000,  // Smaller chunks
+    OverlapTokens = 50         // Less overlap
+};
+```
+
+### Change Search Results Count
+```csharp
+await foreach (var result in collection.SearchAsync(searchValue, top: 5))
+{
+    // Process top 5 results instead of 3
+}
+```
+
+### Disable Summary Enrichment
+```csharp
+// Simply don't add the SummaryEnricher to ChunkProcessors
+using var pipeline = new IngestionPipeline<string>(reader, chunker, writer);
+// No ChunkProcessors assigned
+```
+
 ## Syncfusion License
 
 **Important**: This library uses Syncfusion.Pdf, which requires a valid Syncfusion license. See [Syncfusion Licensing](https://help.syncfusion.com/common/essential-studio/licensing/overview) for details.
 
+## Project Structure
+
+```
+syncfusion-datagingestion/
+├── .devcontainer/                    # Dev Container configuration
+│   └── devcontainer.json
+├── src/
+│   └── Syncfusion.Extensions.DataIngestion.Pdf/
+│       ├── Options/
+│       │   └── PdfIngestionOptions.cs
+│       ├── Readers/
+│       │   └── PdfIngestionDocumentReader.cs
+│       ├── Chunkers/
+│       │   └── PdfPageChunker.cs
+│       ├── ServiceCollectionExtensions.cs
+│       └── Syncfusion.Extensions.DataIngestion.Pdf.csproj
+├── samples/
+│   ├── PdfIngestionDemo.cs          # File-based demo program
+│   └── vectors.db                   # Generated SQLite vector database
+└── docs/
+    └── prd.org                      # Product requirements document
+```
+
 ## Dependencies
+
+Dependencies are declared using `#:package` directives in `PdfIngestionDemo.cs`:
 
 - **Syncfusion.Pdf.NET** v32.1.19
 - **Microsoft.Extensions.DataIngestion** v10.1.1-preview.1.25612.2
-- **Microsoft.Extensions.DependencyInjection.Abstractions** v10.0.1
+- **Microsoft.Extensions.AI.OpenAI** v10.0.1-preview.1.25571.5
+- **Microsoft.SemanticKernel.Connectors.SqliteVec** v1.68.0-preview
+- **Microsoft.Extensions.Logging.Console** v10.0.0
+- **Microsoft.ML.Tokenizers.Data.Cl100kBase** v2.0.0
+
+## Troubleshooting
+
+**Issue**: `GITHUB_TOKEN` not found
+- **Solution**: Ensure the environment variable is set: `export GITHUB_TOKEN=your_token_here`
+
+**Issue**: Database locked errors
+- **Solution**: The SQLite connection uses `Pooling=false` to prevent this. Ensure only one instance is running.
+
+**Issue**: Model not found
+- **Solution**: Verify your GitHub token has access to GitHub Models
+
+**Issue**: Syncfusion license error
+- **Solution**: Ensure you have a valid Syncfusion license configured. See [Syncfusion Licensing](https://help.syncfusion.com/common/essential-studio/licensing/overview)
 
 ## Future Enhancements (Post-MVP)
 
-- Paragraph or token-based chunkers
 - OCR fallback for scanned PDFs
 - Table and image extraction
-- Semantic chunking strategies
+- Advanced semantic chunking strategies
+- Multi-modal embedding support
 
 ## License
 
